@@ -1,0 +1,401 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Krafton-Canvas</title>
+    <style>
+        body { margin: 0; overflow: hidden; }
+        canvas { background: #f0f0f0; display: block; }
+
+        
+        #userList {
+            position: absolute;
+            top: 640px;
+            left: 60px;
+            max-height: 400px;
+            overflow-y: scroll;
+            font-family: Arial, sans-serif;
+            width: 400px;
+        }
+        .user {
+            margin: 5px 0;
+            height: 30px;
+            display: flex;
+            align-items: center;
+        }
+        .user div {
+            width: 200px;
+            height: 30px;
+            margin-right: 10px;
+            align-items: center;
+                 justify-content:center;
+             display:flex;
+        }
+        .user-name {
+            font-weight: bold;
+            margin-left: 10px;
+            font-size: 20px;
+            flex: 1;
+            align-items: center;
+            justify-content:center;
+            display:flex;
+        }
+        .header {
+            display: flex;
+            font-weight: bold;
+            margin-bottom: 10px;
+            padding: 5px;
+            background-color: #ddd;
+        }
+        .header div {
+            flex: 1;
+            text-align: center;
+        }
+    </style>
+    <!--can keep this file on the server as well...-->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/socket.io/4.1.2/socket.io.min.js"></script>
+</head>
+<body>
+
+<div class="user" style="margin-left:20px;" id=setupsummary></div>
+<canvas id="myCanvas" width="800" height="600"></canvas>
+
+<div id="userList">
+    <!-- Header for user list -->
+    <div class="header">
+        <div>User</div>        
+        <div>Score</div>
+    </div>
+</div>
+
+<script>
+
+const LAG = 100;  // ms lag while sending data 
+
+const INTERPOLATE = true;
+const INTERPOLATION_DELAY = 100; // game play interval real time
+
+const socket = io();
+const canvas = document.getElementById("myCanvas");
+const ctx = canvas.getContext("2d");
+
+     
+ctx.font = '15px Arial';
+ctx.fillStyle = 'black';
+
+getSettings();
+
+const cursorSize = 25;
+const moveSpeed = 3;
+
+//stores client mulitple states when interpolation is enabled
+const snapshots = [];  // store server updates
+
+// Store all clients' cursors
+let clients = {};   // { sid: {x, y, shape, color, name, score} }
+let coins = [];  // Array to store coins
+
+let myId = null;
+
+// Draw any cursor
+function drawCursor(id, cursor) {
+    const { x, y, color, sides } = cursor;
+    ctx.fillStyle = color;
+    ctx.strokeStyle = color;   
+    drawpolygon(ctx,x,y,cursorSize/2,sides);    
+
+    /*
+    if ( myId == id){   
+        console.log("Myposition:" + x + ":" + y);
+    }    
+    */
+}
+
+
+ function getSettings() {
+      // URL to make the GET request to
+      const url = 'http://localhost:5000/lag';
+
+      // Use the fetch API to make the GET request
+      fetch(url)
+        .then(response => {
+          // Check if the response is okay (status code 200-299)
+          if (!response.ok) {
+            throw new Error('Network response was not ok');
+          }
+          return response.text();  // Parse the JSON from the response
+        })
+        .then(data => {
+          // Display the data on the webpage
+
+          const text = "UI-LAG:" + LAG + "ms&nbsp;&nbsp; ";     
+          document.getElementById('setupsummary').innerHTML = text + "    SERVER-LAG:" + data + " &nbsp;   INTERPOLATE: " + INTERPOLATE + " &nbsp;&nbsp;   INTP.DELAY:" + INTERPOLATION_DELAY;
+          
+        })
+        .catch(error => {
+          // Handle any errors
+          document.getElementById('response').textContent = 'Error: ' + error.message;
+        });
+}
+
+function drawUserShape(divname, sides, color ){
+       const container = document.getElementById(divname);
+        const canvas = document.createElement('canvas');
+        canvas.width = 30;
+        canvas.height = 30;
+        canvas.backgroundColor = color;
+        // Get the 2D drawing context of the canvas
+        const ctx = canvas.getContext('2d');
+        ctx.fillStyle = color;
+        ctx.strokeStyle = color;   
+
+        const rect = canvas.getBoundingClientRect();
+        const x = rect.left   +15  + window.scrollX;  // X position relative to the page
+        const y = rect.bottom +15 + window.scrollY;   // Y position relative to the page       
+        drawpolygon(ctx,x,y,10, sides);
+        container.appendChild(canvas);
+}
+
+
+function drawpolygon(ctx, x, y, size, sides) {
+    
+    const angle = (2 * Math.PI) / sides;  // Angle between vertices
+    ctx.beginPath();
+    for (let i = 0; i < sides; i++) {
+        const px = x + size * Math.cos(i * angle - Math.PI / 2);  // rotate so flat top
+        const py = y + size * Math.sin(i * angle - Math.PI / 2);
+        if (i === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+    ctx.fill();
+}
+
+
+
+
+
+// Draw coins
+function drawCoins() {
+    coins.forEach(coin => {
+        const ringColors = ["black","gold", "black", "gold"];  // Colors of the rings
+        const ringCount = ringColors.length;
+        const ringWidth = coin.size / ringCount;  // Width of each ring
+
+        for (let i = 0; i < ringCount; i++) {
+            ctx.beginPath();
+            ctx.arc(
+                coin.x,
+                coin.y,
+                coin.size - i * ringWidth,  // Decrease radius for inner rings
+                0,
+                Math.PI * 2
+            );
+            ctx.fillStyle = ringColors[i];
+            ctx.fill();
+        }
+    });
+}
+
+// Redraw whole canvas
+function redraw() {
+    ctx.clearRect(0, 0+30, canvas.width, canvas.height);
+    // Draw all users' cursors    
+    for (let id in clients) {
+        drawCursor(id,clients[id]);
+    }
+   
+   
+}
+
+
+
+
+// Handle keyboard movement
+document.addEventListener("keydown", (e) => {
+    //console.log("KEYDOWNEVENT");
+    if (!myId) return;
+    let me = clients[myId];
+    switch (e.key) {
+        case "ArrowUp":    me.y -= moveSpeed; break;
+        case "ArrowDown":  me.y += moveSpeed; break;
+        case "ArrowLeft":  me.x -= moveSpeed; break;
+        case "ArrowRight": me.x += moveSpeed; break;
+    }
+    me.x = Math.max(cursorSize / 2, Math.min(canvas.width - cursorSize / 2, me.x));
+    me.y = Math.max(cursorSize / 2, Math.min(canvas.height - cursorSize / 2, me.y));  
+    
+    if(LAG > 0){
+        setTimeout(() => {
+                socket.emit("move_cursor", { x: me.x, y: me.y });
+        }, LAG); // 200ms interval
+
+    }
+    else{
+        socket.emit("move_cursor", { x: me.x, y: me.y });   
+    }
+    
+   
+    
+    //redraw();
+    //drawCoins();
+
+});
+
+
+/*
+It had to be done as timestamp based calculations resulted in 12 digit number
+Better is to use seconds instead of miliseconds
+*/
+function roundToDecimalPlaces(num) {
+    let numberAsString = num.toString();
+    let newString = numberAsString.slice(0,-10);  
+    let newNumber = parseFloat(newString); // Convert back to number  
+    return newNumber;
+    
+}
+
+
+
+
+
+// Receive full state (including user list and coins) on connect
+socket.on("init_state", (data) => {
+    console.log("INIT STATE DONE!" + data.clients);
+    clients = data.clients;
+    coins = data.coins;
+    myId = socket.id;
+    redraw();
+    drawCoins();
+    updateUserList();
+});
+
+
+
+// A new client joined
+socket.on("new_client", (data) => {
+    Object.assign(clients, data);
+    redraw();
+    drawCoins();
+    updateUserList();
+});
+
+// Cursor updated
+socket.on("cursor_update", (data) => {
+    clients[data.sid] = data.data;                 
+    //console.log("CURSOR-UPDATE" + "-id:" + data.sid + ",timestamp:" + timestamp);
+    if(INTERPOLATE){
+        enableInterpolation(data);
+    }
+    redraw();
+    drawCoins();
+    updateUserList();    
+});
+
+
+
+
+function enableInterpolation(data){
+    
+    const { x, y, color, sides,timestamp } =  clients[data.sid];
+
+    if (!snapshots[data.sid]) {
+        snapshots[data.sid] = [];
+    }
+    snapshots[data.sid].push(data); // adds at the end
+    if (snapshots[data.sid].length > 5)  snapshots[data.sid].shift(); //removes first element         
+    
+    result = interpolate(data.sid);
+
+    if (result) {
+        const { new_x, new_y } = result; // Destructure x and y from the result              
+        if ( x != new_x || y != new_y){
+            //console.log(`Interpolated for ${data.sid}`);
+            //console.log(`Raw position: x= ${x}, y= ${y}`);
+            //console.log(`Interpolated: x= ${new_x}, y= ${new_y}`);
+            clients[data.sid].x = new_x;
+            clients[data.sid].y = new_y;
+        }
+    } else {
+        //console.log(`No interpolation available for ${data.sid}`);
+    }
+    
+}
+
+
+function interpolate(clientId) {
+    const renderTime =   (Date.now() - INTERPOLATION_DELAY);
+
+    //ensure we have 2 points to interpolate between
+    //console.warn("INTERPOLATION DATA - LENGTH:" + snapshots[clientId].length);
+    for (let i = 1; i < snapshots[clientId].length; i++) {
+        const prev = snapshots[clientId][i - 1];
+        const next = snapshots[clientId][i];
+
+        if (prev.data.timestamp <= renderTime && next.data.timestamp >= renderTime) {                    
+            let ratio = (renderTime - prev.data.timestamp) / (next.data.timestamp - prev.data.timestamp);            
+            ratio =   roundToDecimalPlaces(ratio);                                     
+            //console.warn(`FOUND interpolation for client ${clientId} at time ${renderTime} and ratio ${ratio}`);   
+            return {
+                new_x: prev.data.x + (next.data.x - prev.data.x) * ratio,
+                new_y: prev.data.y + (next.data.y - prev.data.y) * ratio
+            };
+        }
+    }
+
+  // If no interpolation was found (i.e., renderTime is outside the available data range)
+  //console.warn(`No interpolation found for client ${clientId} at time ${renderTime}`);
+    return null;
+}
+
+
+// Coins updated
+socket.on("update_coins", (data) => {
+    //console.log("COIN-UPDATE");
+    coins = data;    
+    drawCoins();
+});
+
+// Client disconnected
+socket.on("remove_client", (sid) => {
+    delete clients[sid];
+    redraw();
+    drawCoins();
+    updateUserList();
+});
+
+// Update the user list UI below the canvas
+function updateUserList() {
+    const userListElement = document.getElementById("userList");
+
+    // Clear current user list
+    userListElement.innerHTML = '';
+
+    // Add header
+    const header = document.createElement("div");
+    header.classList.add("header");
+    header.innerHTML = "<div>User</div><div>Score</div>";
+    userListElement.appendChild(header);
+    let i = 1;
+    // Add users
+    for (let sid in clients) {
+        const user = clients[sid];
+        const userElement = document.createElement("div");
+        userElement.classList.add("user");
+        const shape = document.createElement("div");        
+        shape.id =  "polygon-container" + i;
+        shape.style.color = user.color;
+        const scoreDiv = document.createElement("div");
+        scoreDiv.classList.add("user-name");
+        scoreDiv.innerText = user.score;
+        userElement.appendChild(shape);
+        userElement.appendChild(scoreDiv);        
+        userListElement.appendChild(userElement);
+        drawUserShape("polygon-container" + i,user.sides, user.color);
+        i++;
+        
+    }
+}
+</script>
+
+</body>
+</html>
